@@ -500,6 +500,9 @@ func (r *ValkeyClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		log.Error(err, "Failed to get cluster nodes")
 		return ctrl.Result{}, err
 	}
+	if step := planPrimaryReturn(valkeyCluster.Name, int(valkeyCluster.Spec.Shards), clusterNodes); step != nil {
+		return r.returnPrimary(ctx, valkeyCluster, step)
+	}
 	for shardIdx := 0; shardIdx < int(valkeyCluster.Spec.Shards); shardIdx++ {
 		clusterNodesForShard := make([]*internalValkey.ClusterNode, 0)
 		for _, cn := range clusterNodes {
