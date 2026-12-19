@@ -158,6 +158,7 @@ spec:
 				fmt.Sprintf("repl-backlog-size %d", backlog),
 				fmt.Sprintf("client-output-buffer-limit replica %d %d 120", hard, soft),
 				"dual-channel-replication-enabled yes",
+				`save ""`,
 			)
 		}
 		EventuallyWithOffset(1, verifyConfigMap, time.Minute, 5*time.Second).Should(Succeed())
@@ -170,6 +171,9 @@ spec:
 			}
 			for _, pod := range pods {
 				if err := podConfigEquals(pod, "dual-channel-replication-enabled", "yes"); err != nil {
+					return err
+				}
+				if err := podConfigEmpty(pod, "save"); err != nil {
 					return err
 				}
 				if err := podConfigEquals(pod, "repl-backlog-size", strconv.FormatInt(backlog, 10)); err != nil {
@@ -472,6 +476,22 @@ func podConfigEquals(podName, parameter, expected string) error {
 	}
 	if value != expected {
 		return fmt.Errorf("pod %s expected %s to be %q but got %q", podName, parameter, expected, value)
+	}
+	return nil
+}
+
+// podConfigEmpty checks that CONFIG GET reports an empty value, which
+// valkey-cli prints as a blank line that podConfigGet drops.
+func podConfigEmpty(podName, parameter string) error {
+	cmd := exec.Command("kubectl", "-n", namespace, "exec", podName, "-c", "valkey-cluster-node", "--",
+		"valkey-cli", "CONFIG", "GET", parameter)
+	stdout, _, err := utils.RunWithSplitOutput(cmd)
+	if err != nil {
+		return fmt.Errorf("received error running CONFIG GET %s on pod %s: %w", parameter, podName, err)
+	}
+	lines := utils.GetNonEmptyLines(string(stdout))
+	if len(lines) != 1 || strings.TrimSpace(lines[0]) != parameter {
+		return fmt.Errorf("pod %s expected %s to be empty but CONFIG GET returned %q", podName, parameter, stdout)
 	}
 	return nil
 }

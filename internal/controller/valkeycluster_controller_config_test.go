@@ -64,6 +64,25 @@ var _ = Describe("valkeyConfigValueEqual", func() {
 	It("falls back to inequality for values that are neither identical nor parseable", func() {
 		Expect(valkeyConfigValueEqual("appendfilename", "foo.aof", "bar.aof")).To(BeFalse())
 	})
+
+	It("matches save schedules regardless of spacing", func() {
+		Expect(valkeyConfigValueEqual("save", "", "")).To(BeTrue())
+		Expect(valkeyConfigValueEqual("save", "900  1 300 10", "900 1 300 10")).To(BeTrue())
+		Expect(valkeyConfigValueEqual("save", "", "3600 1 300 100 60 10000")).To(BeFalse())
+	})
+})
+
+var _ = Describe("liveConfigValue", func() {
+	It("sends a double-quoted file value as its contents", func() {
+		Expect(liveConfigValue(`""`)).To(Equal(""))
+		Expect(liveConfigValue(`"my secret"`)).To(Equal("my secret"))
+	})
+
+	It("sends any other value verbatim", func() {
+		for _, in := range []string{"yes", "900 1", "replica 2gb 1gb 120", `"a" "b"`, `"`, `"unterminated`} {
+			Expect(liveConfigValue(in)).To(Equal(in), "input %q", in)
+		}
+	})
 })
 
 var _ = Describe("parseValkeyMemory", func() {
@@ -181,10 +200,12 @@ var _ = Describe("managedDefaultParameters", func() {
 		params := managedDefaultParameters(cluster("ghcr.io/halter/valkey-server:8.1.9", "16000Mi", ""))
 		Expect(names(params)).To(Equal([]string{
 			"dual-channel-replication-enabled",
+			"save",
 			"repl-backlog-size",
 			"client-output-buffer-limit",
 		}))
 		Expect(valueOf(params, "dual-channel-replication-enabled")).To(Equal("yes"))
+		Expect(valueOf(params, "save")).To(Equal(`""`))
 		// 16000Mi/16 = 1000Mi, clamped down to the 512MiB max — the SP-1527
 		// incident remediation value.
 		Expect(valueOf(params, "repl-backlog-size")).To(Equal("536870912"))
@@ -217,9 +238,37 @@ var _ = Describe("managedDefaultParameters", func() {
 		}
 	})
 
-	It("emits only dual-channel when there is no memory limit to derive from", func() {
+	It("emits only the unsized defaults when there is no memory limit to derive from", func() {
 		params := managedDefaultParameters(cluster("ghcr.io/halter/valkey-server:8.0.5", "", ""))
-		Expect(names(params)).To(Equal([]string{"dual-channel-replication-enabled"}))
+		Expect(names(params)).To(Equal([]string{"dual-channel-replication-enabled", "save"}))
+	})
+
+	Describe("the save default", func() {
+		withParameters := func(params ...cachev1alpha1.ValkeyConfigParameter) *cachev1alpha1.ValkeyCluster {
+			vc := cluster("ghcr.io/halter/valkey-server:9.1.3", "16000Mi", "")
+			vc.Spec.ValkeyConfig = &cachev1alpha1.ValkeyConfig{Parameters: params}
+			return vc
+		}
+
+		It("turns snapshots off while the AOF is on", func() {
+			params := managedDefaultParameters(withParameters(cachev1alpha1.ValkeyConfigParameter{Name: "appendonly", Value: "yes"}))
+			Expect(valueOf(params, "save")).To(Equal(`""`))
+		})
+
+		It("restores valkey's compiled-in schedule when the spec turns the AOF off", func() {
+			params := managedDefaultParameters(withParameters(cachev1alpha1.ValkeyConfigParameter{Name: "appendonly", Value: "no"}))
+			Expect(valueOf(params, "save")).To(Equal("3600 1 300 100 60 10000"))
+		})
+
+		It("leaves save to the spec when the spec sets it", func() {
+			params := managedDefaultParameters(withParameters(
+				cachev1alpha1.ValkeyConfigParameter{Name: "appendonly", Value: "no"},
+				cachev1alpha1.ValkeyConfigParameter{Name: "save", Value: "900 1"},
+			))
+			Expect(names(params)).NotTo(ContainElement("save"))
+			entries := effectiveManagedConfig(managedConfigEntries(withParameters(cachev1alpha1.ValkeyConfigParameter{Name: "save", Value: "900 1"})))
+			Expect(valueOf(entries, "save")).To(Equal("900 1"))
+		})
 	})
 
 	Describe("per-pod sizing for the live-apply path", func() {
@@ -280,9 +329,11 @@ var _ = Describe("managedConfigEntries", func() {
 			},
 		}
 		entries := managedConfigEntries(vc)
-		Expect(len(entries)).To(Equal(2))
-		Expect(entries[0]).To(Equal(cachev1alpha1.ValkeyConfigParameter{Name: "dual-channel-replication-enabled", Value: "yes"}))
-		Expect(entries[1]).To(Equal(cachev1alpha1.ValkeyConfigParameter{Name: "dual-channel-replication-enabled", Value: "no"}))
+		Expect(entries).To(Equal([]cachev1alpha1.ValkeyConfigParameter{
+			{Name: "dual-channel-replication-enabled", Value: "yes"},
+			{Name: "save", Value: `""`},
+			{Name: "dual-channel-replication-enabled", Value: "no"},
+		}))
 	})
 
 	It("returns only spec parameters when rawConfig is set", func() {
@@ -341,6 +392,30 @@ var _ = Describe("effectiveManagedConfig", func() {
 		}))
 	})
 
+	It("adds save lines to one schedule, as the config file does", func() {
+		Expect(effectiveManagedConfig([]cachev1alpha1.ValkeyConfigParameter{
+			{Name: "save", Value: "900 1"},
+			{Name: "save", Value: "300 10"},
+		})).To(Equal([]cachev1alpha1.ValkeyConfigParameter{
+			{Name: "save", Value: "900 1 300 10"},
+		}))
+	})
+
+	It("clears the save schedule on an empty save line", func() {
+		Expect(effectiveManagedConfig([]cachev1alpha1.ValkeyConfigParameter{
+			{Name: "save", Value: "900 1"},
+			{Name: "save", Value: `""`},
+		})).To(Equal([]cachev1alpha1.ValkeyConfigParameter{
+			{Name: "save", Value: `""`},
+		}))
+		Expect(effectiveManagedConfig([]cachev1alpha1.ValkeyConfigParameter{
+			{Name: "save", Value: `""`},
+			{Name: "save", Value: "300 10"},
+		})).To(Equal([]cachev1alpha1.ValkeyConfigParameter{
+			{Name: "save", Value: "300 10"},
+		}))
+	})
+
 	It("lets a malformed client-output-buffer-limit override win wholesale", func() {
 		Expect(effectiveManagedConfig([]cachev1alpha1.ValkeyConfigParameter{
 			{Name: "client-output-buffer-limit", Value: "replica 164626432 82313216 120"},
@@ -374,6 +449,7 @@ var _ = Describe("getValkeyConfigContent with managed defaults", func() {
 		Expect(out).To(ContainSubstring("cluster-enabled yes"))
 		Expect(out).To(ContainSubstring("requirepass hunter2"))
 		Expect(out).To(ContainSubstring("\ndual-channel-replication-enabled yes"))
+		Expect(out).To(ContainSubstring("\nsave \"\""))
 		Expect(out).To(ContainSubstring("\nrepl-backlog-size 536870912"))
 		Expect(out).To(ContainSubstring("\nclient-output-buffer-limit replica 4294967296 2147483648 120"))
 		// The spec parameter is rendered after the default, so it wins under

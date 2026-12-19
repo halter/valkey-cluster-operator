@@ -86,12 +86,13 @@ updates. The operator therefore manages config in both directions:
 
 For clusters **not** using `spec.valkeyConfig.rawConfig` (raw config is expert
 mode — the operator does not layer defaults it cannot see overridden) and whose
-image tag positively parses as Valkey >= 8.0, the operator applies
-replication-tuning defaults, derived from the pod memory limit:
+image tag positively parses as Valkey >= 8.0, the operator applies these
+defaults. The replication-tuning ones are derived from the pod memory limit:
 
 | Directive | Default | Rationale |
 |---|---|---|
 | `dual-channel-replication-enabled` | `yes` | Moves full-sync buffering off the primary, structurally avoiding the primary-side output-buffer overrun that kills full syncs of large shards. |
+| `save` | `""` while the AOF is on; valkey's `3600 1 300 100 60 10000` if `spec.valkeyConfig.parameters` sets `appendonly no` | The base config runs `appendonly yes`, and a pod restarts from its AOF without reading a snapshot. The compiled-in schedule is always met on a busy shard, so it forks a full snapshot about every minute for a file nothing reads, and on a pod with a 1-CPU limit the fork starves the main thread past client deadlines. A `save` entry in the spec replaces this default; several entries add to one schedule, as they do in a config file. |
 | `repl-backlog-size` | `min(clamp(memory/16, 10MiB, 512MiB), hard)` | The compiled-in 10MiB is seconds of backlog on a busy shard; too small a backlog turns every transient disconnect into a full resync. Capped at the replica hard limit, which valkey otherwise ignores. |
 | `client-output-buffer-limit` | `replica min(memory/2, 4GiB) <hard/2> 120` | The compiled-in 256MiB hard limit kills full syncs of multi-GiB shards; conversely 256MiB exceeds the whole pod on small caches, so the limit never exceeds its memory/2 share. |
 
@@ -102,10 +103,13 @@ old limit until the rolling update replaces them, and buffers sized from the
 new spec could exceed what such a pod really has.
 
 `spec.valkeyConfig.parameters` entries are applied after the defaults, so a
-per-cluster value always overrides the fleet default. The defaults were sized
-from the SP-1527 incident (a 9.4GB shard at ~5.4MB/s of replication write
-traffic stuck in a full-resync crash loop for ~6 hours under the compiled-in
-defaults).
+per-cluster value always overrides the fleet default. A value written as one
+double-quoted token, such as `""`, is live-applied as its contents, the way the
+config file reads it.
+
+The replication defaults were sized from the SP-1527 incident (a 9.4GB shard
+at ~5.4MB/s of replication write traffic stuck in a full-resync crash loop for
+~6 hours under the compiled-in defaults).
 
 ## Shard placement and readiness
 
