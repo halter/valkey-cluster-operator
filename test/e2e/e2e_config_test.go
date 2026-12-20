@@ -173,7 +173,7 @@ spec:
 				if err := podConfigEquals(pod, "dual-channel-replication-enabled", "yes"); err != nil {
 					return err
 				}
-				if err := podConfigEmpty(pod, "save"); err != nil {
+				if err := podConfigEquals(pod, "save", ""); err != nil {
 					return err
 				}
 				if err := podConfigEquals(pod, "repl-backlog-size", strconv.FormatInt(backlog, 10)); err != nil {
@@ -462,11 +462,17 @@ func podConfigGet(podName, parameter string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("received error running CONFIG GET %s on pod %s: %w", parameter, podName, err)
 	}
-	lines := utils.GetNonEmptyLines(string(stdout))
-	if len(lines) < 2 {
-		return "", fmt.Errorf("expected CONFIG GET %s on pod %s to return a value but got %q", parameter, podName, stdout)
+	lines := strings.Split(string(stdout), "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if i+1 < len(lines) {
+			return strings.TrimSpace(lines[i+1]), nil
+		}
+		break
 	}
-	return strings.TrimSpace(lines[1]), nil
+	return "", fmt.Errorf("expected CONFIG GET %s on pod %s to return a value but got %q", parameter, podName, stdout)
 }
 
 func podConfigEquals(podName, parameter, expected string) error {
@@ -476,22 +482,6 @@ func podConfigEquals(podName, parameter, expected string) error {
 	}
 	if value != expected {
 		return fmt.Errorf("pod %s expected %s to be %q but got %q", podName, parameter, expected, value)
-	}
-	return nil
-}
-
-// podConfigEmpty checks that CONFIG GET reports an empty value, which
-// valkey-cli prints as a blank line that podConfigGet drops.
-func podConfigEmpty(podName, parameter string) error {
-	cmd := exec.Command("kubectl", "-n", namespace, "exec", podName, "-c", "valkey-cluster-node", "--",
-		"valkey-cli", "CONFIG", "GET", parameter)
-	stdout, _, err := utils.RunWithSplitOutput(cmd)
-	if err != nil {
-		return fmt.Errorf("received error running CONFIG GET %s on pod %s: %w", parameter, podName, err)
-	}
-	lines := utils.GetNonEmptyLines(string(stdout))
-	if len(lines) != 1 || strings.TrimSpace(lines[0]) != parameter {
-		return fmt.Errorf("pod %s expected %s to be empty but CONFIG GET returned %q", podName, parameter, stdout)
 	}
 	return nil
 }

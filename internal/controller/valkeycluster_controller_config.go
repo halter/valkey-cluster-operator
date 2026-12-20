@@ -24,10 +24,9 @@ const (
 	// managedDefaultReplicaSoftSeconds is the soft-limit window (compiled
 	// default is 60s).
 	managedDefaultReplicaSoftSeconds = 120
-	// valkeyCompiledSave is valkey's compiled-in save schedule
-	// (initServerConfig in server.c, 9.0.2).
-	valkeyCompiledSave = "3600 1 300 100 60 10000"
 )
+
+const valkeyCompiledSave = "3600 1 300 100 60 10000"
 
 func managedDefaultParameters(valkeyCluster *cachev1alpha1.ValkeyCluster) []cachev1alpha1.ValkeyConfigParameter {
 	return managedDefaultParametersForMemory(valkeyCluster, specMemoryLimitBytes(valkeyCluster))
@@ -65,18 +64,14 @@ func managedDefaultParametersForMemory(valkeyCluster *cachev1alpha1.ValkeyCluste
 	)
 }
 
-// managedDefaultSave turns RDB snapshots off while the AOF is on: a pod
-// restarts from its AOF and never reads a snapshot, so the schedule only adds
-// forks. A spec that turns the AOF off gets valkey's compiled-in schedule back,
-// stated explicitly so pods that had snapshots turned off converge to it live.
-// Any spec save entry replaces the default wholesale.
+// managedDefaultSave reports false when the spec sets save itself.
 func managedDefaultSave(valkeyCluster *cachev1alpha1.ValkeyCluster) (string, bool) {
 	if valkeyCluster.Spec.ValkeyConfig == nil {
 		return `""`, true
 	}
 	appendOnlyDisabled := false
 	for _, p := range valkeyCluster.Spec.ValkeyConfig.Parameters {
-		switch strings.ToLower(p.Name) {
+		switch p.Name {
 		case "save":
 			return "", false
 		case "appendonly":
