@@ -158,6 +158,7 @@ spec:
 				fmt.Sprintf("repl-backlog-size %d", backlog),
 				fmt.Sprintf("client-output-buffer-limit replica %d %d 120", hard, soft),
 				"dual-channel-replication-enabled yes",
+				`save ""`,
 			)
 		}
 		EventuallyWithOffset(1, verifyConfigMap, time.Minute, 5*time.Second).Should(Succeed())
@@ -170,6 +171,9 @@ spec:
 			}
 			for _, pod := range pods {
 				if err := podConfigEquals(pod, "dual-channel-replication-enabled", "yes"); err != nil {
+					return err
+				}
+				if err := podConfigEquals(pod, "save", ""); err != nil {
 					return err
 				}
 				if err := podConfigEquals(pod, "repl-backlog-size", strconv.FormatInt(backlog, 10)); err != nil {
@@ -458,11 +462,17 @@ func podConfigGet(podName, parameter string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("received error running CONFIG GET %s on pod %s: %w", parameter, podName, err)
 	}
-	lines := utils.GetNonEmptyLines(string(stdout))
-	if len(lines) < 2 {
-		return "", fmt.Errorf("expected CONFIG GET %s on pod %s to return a value but got %q", parameter, podName, stdout)
+	lines := strings.Split(string(stdout), "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if i+1 < len(lines) {
+			return strings.TrimSpace(lines[i+1]), nil
+		}
+		break
 	}
-	return strings.TrimSpace(lines[1]), nil
+	return "", fmt.Errorf("expected CONFIG GET %s on pod %s to return a value but got %q", parameter, podName, stdout)
 }
 
 func podConfigEquals(podName, parameter, expected string) error {

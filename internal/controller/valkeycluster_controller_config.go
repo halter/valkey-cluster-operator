@@ -26,6 +26,8 @@ const (
 	managedDefaultReplicaSoftSeconds = 120
 )
 
+const valkeyCompiledSave = "3600 1 300 100 60 10000"
+
 func managedDefaultParameters(valkeyCluster *cachev1alpha1.ValkeyCluster) []cachev1alpha1.ValkeyConfigParameter {
 	return managedDefaultParametersForMemory(valkeyCluster, specMemoryLimitBytes(valkeyCluster))
 }
@@ -44,6 +46,9 @@ func managedDefaultParametersForMemory(valkeyCluster *cachev1alpha1.ValkeyCluste
 	defaults := []cachev1alpha1.ValkeyConfigParameter{
 		{Name: "dual-channel-replication-enabled", Value: "yes"},
 	}
+	if save, ok := managedDefaultSave(valkeyCluster); ok {
+		defaults = append(defaults, cachev1alpha1.ValkeyConfigParameter{Name: "save", Value: save})
+	}
 
 	if memoryLimit <= 0 {
 		return defaults
@@ -57,6 +62,42 @@ func managedDefaultParametersForMemory(valkeyCluster *cachev1alpha1.ValkeyCluste
 		cachev1alpha1.ValkeyConfigParameter{Name: "repl-backlog-size", Value: strconv.FormatInt(backlog, 10)},
 		cachev1alpha1.ValkeyConfigParameter{Name: "client-output-buffer-limit", Value: fmt.Sprintf("replica %d %d %d", hard, soft, managedDefaultReplicaSoftSeconds)},
 	)
+}
+
+// managedDefaultSave reports false when the spec sets save itself.
+func managedDefaultSave(valkeyCluster *cachev1alpha1.ValkeyCluster) (string, bool) {
+	if valkeyCluster.Spec.ValkeyConfig == nil {
+		return `""`, true
+	}
+	appendOnlyDisabled := false
+	for _, p := range valkeyCluster.Spec.ValkeyConfig.Parameters {
+		switch p.Name {
+		case "save":
+			return "", false
+		case "appendonly":
+			appendOnlyDisabled = strings.EqualFold(strings.TrimSpace(liveConfigValue(p.Value)), "no")
+		}
+	}
+	if appendOnlyDisabled {
+		return valkeyCompiledSave, true
+	}
+	return `""`, true
+}
+
+// liveConfigValue returns the value CONFIG SET must send for a config-file
+// value. The file parser reads a double-quoted token as its contents, but
+// CONFIG SET takes its argument verbatim, so the file's `save ""` has to go
+// out as an empty value: valkey rejects the two quote characters.
+func liveConfigValue(value string) string {
+	v := strings.TrimSpace(value)
+	if len(v) < 2 || v[0] != '"' || v[len(v)-1] != '"' {
+		return value
+	}
+	unquoted, err := strconv.Unquote(v)
+	if err != nil {
+		return value
+	}
+	return unquoted
 }
 
 // imageSupportsManagedDefaults reports whether the image tag positively
@@ -162,9 +203,23 @@ func effectiveManagedConfig(entries []cachev1alpha1.ValkeyConfigParameter) []cac
 			effective[i].Value = mergeClientOutputBufferLimit(effective[i].Value, e.Value)
 			continue
 		}
+		if e.Name == "save" {
+			effective[i].Value = mergeSave(effective[i].Value, e.Value)
+			continue
+		}
 		effective[i].Value = e.Value
 	}
 	return effective
+}
+
+// mergeSave composes save lines the way the config file does: each line adds
+// its points to the schedule, and an empty one clears it
+// (setConfigSaveOption in config.c, 9.0.2).
+func mergeSave(base, next string) string {
+	if strings.TrimSpace(liveConfigValue(next)) == "" || strings.TrimSpace(liveConfigValue(base)) == "" {
+		return next
+	}
+	return base + " " + next
 }
 
 // mergeClientOutputBufferLimit overlays the classes present in the override
@@ -278,12 +333,13 @@ func (r *ValkeyClusterReconciler) reconcileValkeyConfig(ctx context.Context, val
 				unknownDirectives[e.Name]++
 				continue
 			}
-			if valkeyConfigValueEqual(e.Name, e.Value, currentValue) {
+			value := liveConfigValue(e.Value)
+			if valkeyConfigValueEqual(e.Name, value, currentValue) {
 				continue
 			}
 			err := valkeyClient.Do(ctx, valkeyClient.B().ConfigSet().
 				ParameterValue().
-				ParameterValue(e.Name, e.Value).
+				ParameterValue(e.Name, value).
 				Build()).Error()
 			if err == nil {
 				logger.Info("Applied config directive to running pod",
@@ -363,6 +419,9 @@ func valkeyConfigValueEqual(name, desired, current string) bool {
 	}
 	if name == "client-output-buffer-limit" {
 		return clientOutputBufferLimitSatisfied(d, c)
+	}
+	if name == "save" {
+		return strings.Join(strings.Fields(d), " ") == strings.Join(strings.Fields(c), " ")
 	}
 	if dv, ok := parseValkeyMemory(d); ok {
 		if cv, ok := parseValkeyMemory(c); ok {
