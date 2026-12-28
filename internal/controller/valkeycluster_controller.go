@@ -469,6 +469,11 @@ func (r *ValkeyClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	if !foundExistingSlots {
+		// Every shard needs a node to take its share of the slots.
+		if expected := expectedPodCount(valkeyCluster); len(clusterNodes) < expected {
+			log.Info("Waiting for every node before the initial slot assignment", "nodes", len(clusterNodes), "expected", expected)
+			return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+		}
 		slotRanges := internalValkey.SlotRanges(int(valkeyCluster.Spec.Shards))
 		for shardIdx := 0; shardIdx < int(valkeyCluster.Spec.Shards); shardIdx++ {
 			clusterNodesForShard := make([]*internalValkey.ClusterNode, 0)
