@@ -100,6 +100,13 @@ var _ = Describe("dead node recovery", Ordered, func() {
 		)
 		_, _ = utils.Run(cmd)
 
+		// Events outlive the cluster, and a rerun checks that a new one has none.
+		cmd = exec.Command("kubectl", "delete", "--timeout=30s", "events",
+			"--field-selector", fmt.Sprintf("involvedObject.name=%s", deadNodeClusterName),
+			"-n", namespace,
+		)
+		_, _ = utils.Run(cmd)
+
 		cmd = exec.Command("kubectl", "delete", "--timeout=10s", "deployment", "valkey-cluster-operator-controller-manager",
 			"-n", namespace,
 		)
@@ -139,6 +146,11 @@ spec:
 
 		By("waiting for the cluster to be ready")
 		EventuallyWithOffset(1, verifyClusterState(deadNodeClusterName, deadNodeClusterShards, 0, ""), 3*time.Minute, 15*time.Second).Should(Succeed())
+
+		// Also proves that the SlotCoverageRestored event awaited below comes from the dead node.
+		By("checking that creating the cluster did not report lost slots")
+		Expect(eventWithReasonExists(deadNodeClusterName, "SlotCoverageRestored")).
+			To(MatchError(ContainSubstring("expected an event with reason")))
 
 		victimPod := deadNodeClusterName + "-1-0"
 		deadNodeID, err := podClusterMyID(victimPod)

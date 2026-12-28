@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -146,6 +147,10 @@ func (r *ValkeyClusterReconciler) remediateDeadNodes(ctx context.Context, valkey
 	if len(uncovered) == 0 {
 		return nil, nil
 	}
+	if awaitingFirstSlots(valkeyCluster, uncovered) {
+		logger.Info("No slots assigned yet on a new cluster, leaving them to the initial assignment")
+		return nil, nil
+	}
 
 	var target *internalValkey.ClusterNode
 	for _, cn := range clusterNodes {
@@ -177,4 +182,22 @@ func (r *ValkeyClusterReconciler) remediateDeadNodes(ctx context.Context, valkey
 	r.Recorder.Event(valkeyCluster, "Warning", "SlotCoverageRestored",
 		fmt.Sprintf("Assigned %d slots owned by no live node to %s; data in those slots is lost", slotCount, target.Pod))
 	return &ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+}
+
+// awaitingFirstSlots reports whether no slot has an owner because none was ever assigned. If the status shows the cluster has owned slots before, they were lost and must go through the repair.
+func awaitingFirstSlots(valkeyCluster *cachev1alpha1.ValkeyCluster, uncovered []*internalValkey.ClusterSlotRange) bool {
+	if internalValkey.SlotCount(uncovered) != 16384 {
+		return false
+	}
+	if meta.IsStatusConditionTrue(valkeyCluster.Status.Conditions, typeAvailableValkeyCluster) {
+		return false
+	}
+	for _, nodes := range valkeyCluster.Status.ClusterNodes {
+		for _, node := range nodes {
+			if strings.Trim(node.SlotRange, "[]") != "" {
+				return false
+			}
+		}
+	}
+	return true
 }
